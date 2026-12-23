@@ -1,0 +1,11 @@
+{
+  "name": "coach",
+  "owner": { "name": "phvn-orga" },
+  "plugins": [
+    {
+      "name": "coach",
+      "source": "./plugin",
+      "description": "Stops a prompt while a blocking task is due, by rules the person writes, from any task source. Todoist is the first."
+    }
+  ]
+}

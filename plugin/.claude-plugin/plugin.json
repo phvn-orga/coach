@@ -1,0 +1,21 @@
+{
+  "name": "coach",
+  "version": "0.1.0",
+  "description": "Stops a prompt while a blocking task is due, by rules the person writes, from any task source. Todoist is the first.",
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "block": {
+      "type": "string",
+      "title": "Tasks that block",
+      "description": "Lines separated by commas: @label, #project, p1 to p4, recurring, once, timed, untimed, then optionally from 08:00, on mon-fri 08:00-18:00 or outside sun. A task with an hour never blocks before it.",
+      "default": "timed, recurring from 08:00"
+    },
+    "except": {
+      "type": "string",
+      "title": "Tasks that never block",
+      "description": "Same lines as the tasks that block, and they win over them. Example: @info, @flexible outside sun.",
+      "default": ""
+    }
+  }
+}
