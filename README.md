@@ -82,6 +82,10 @@ With several blocking tasks, you are asked about each in turn. Prompts that you 
 | `/coach free` | Frees this conversation |
 | `/coach resume` | Ends the pause and this conversation's freedom |
 
+## Adding a task
+
+The `coach:add-task` skill adds a task through Claude: ask in your own words. It files the task in your existing projects and labels, and says before creating it whether it will block, and by which line. It needs the Todoist connector in Claude Code.
+
 ## Adding a task source
 
 A source hands over facts and carries out two acts. It knows nothing of the rules. It is one file exporting the four functions of `TaskSource`, in [`plugin/hooks/source.ts`](plugin/hooks/source.ts): `isAvailable`, `dueTasks`, `complete` and `postpone`. The last line of that file says which source the mod reads.
