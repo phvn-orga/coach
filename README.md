@@ -86,17 +86,21 @@ With several blocking tasks, you are asked about each in turn. Prompts that you 
 
 A source hands over facts and carries out two acts. It knows nothing of the rules. It is one file exporting the four functions of `TaskSource`, in [`plugin/hooks/source.ts`](plugin/hooks/source.ts): `isAvailable`, `dueTasks`, `complete` and `postpone`. The last line of that file says which source the mod reads.
 
-## State it publishes
+## For other mods
 
-For other mods, in `$.state` under the `coach` plugin. Types are in [`plugin/types/index.d.ts`](plugin/types/index.d.ts).
+`$.coach.refresh()` reads the tasks again at once and says whether the source answered. Call it after changing a task outside the coach. The tasks read are shared, so one call serves every session of the machine.
+
+### State it publishes
+
+In `$.state`, under the `coach` plugin. Types are in [`plugin/types/index.d.ts`](plugin/types/index.d.ts).
 
 | Key | Content |
 | --- | --- |
-| `gate` | As of the last prompt or `/coach`: `blocking` (each task, since when, by which line), `readAt`, `pausedUntil`, `isFree` |
+| `gate` | As of the last prompt, `/coach` or refresh: `blocking` (each task, since when, by which line), `readAt`, `pausedUntil`, `isFree` |
 
 ## Known limits
 
-- The tasks are read at most every 5 minutes, and again right before a prompt is stopped. So a task done elsewhere never stops a prompt, but a new one may take 5 minutes to do so. `/coach` reads them at once.
+- The tasks are read at most every 5 minutes, and again right before a prompt is stopped. So a task done elsewhere never stops a prompt, but a new one may take 5 minutes to do so. `/coach` and `$.coach.refresh()` read them at once.
 - When Todoist does not answer or the mod fails, the prompt goes through.
 - The reply of `/coach` does not show on a phone. The question does.
 

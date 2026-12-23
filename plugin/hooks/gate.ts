@@ -129,6 +129,18 @@ async function blockingNow($: $): Promise<BlockingTask[]> {
   return blocking
 }
 
+/**
+ * `$.coach.refresh()`: the tasks read again whatever their age, for whoever
+ * just changed one; every session then goes by them. Whether the source answered.
+ */
+export async function refresh($: $): Promise<boolean> {
+  // Asked for: the source is read even if it just failed.
+  failedAt = null
+  const due = await tasksDue($, -1)
+  await publish($, { blocking: due === null ? [] : blockingTasks(due.tasks, rules, await $.clock.now()), readAt: due?.at ?? null })
+  return due !== null
+}
+
 // ---- The stop ----
 
 /** A prompt in the person's own words: typed in the terminal or on a phone, or sent for them by a mod. */
@@ -233,11 +245,7 @@ export async function runCommand($: $, args: string): Promise<string> {
   if (verb !== '') return USAGE
   if (rulesError !== null) return `Nothing is stopped until the settings read: ${rulesError}`
   if (!(await isAvailable($))) return 'No task source is set up: nothing is stopped. The README says where the Todoist token goes.'
-  // The person asks: the source is read even if it just failed.
-  failedAt = null
   await publish($, { pausedUntil: await pausedUntil($), isFree: await isFree($) })
-  const due = await tasksDue($, STOP_TTL_MS)
-  const now = await $.clock.now()
-  await publish($, { blocking: due === null ? [] : blockingTasks(due.tasks, rules, now), readAt: due?.at ?? null })
-  return statusText({ tasks: due?.tasks ?? null, rules, gate: await read($, gate), now })
+  const tasks = (await refresh($)) ? ((await storedTasks($))?.tasks ?? null) : null
+  return statusText({ tasks, rules, gate: await read($, gate), now: await $.clock.now() })
 }

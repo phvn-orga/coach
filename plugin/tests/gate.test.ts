@@ -161,6 +161,30 @@ test('a task done elsewhere since the last reading stops nothing', async ($, on)
   expect(w.entered).toEqual(['goes'])
 })
 
+// A mod that changes tasks elsewhere, as the cockpit's companion does.
+const caller = {
+  name: 'caller',
+  register: (on: any) => {
+    on('command.run', { command: 'refresh' }, async ($: any) => ({ text: String(await $.coach.refresh()) }))
+  },
+}
+
+test('a refresh makes every session go by a task just changed elsewhere, even after a failed reading', { plugins: [caller] }, async ($, on) => {
+  const w = world(on, { tasks: [], answers: [null] })
+  const refreshed = async () => ((await $.command.run({ command: 'refresh', args: '' } as any)) as any).text
+  await start($)
+  await prompt($, 'one')
+  w.tasks = [routine('new')]
+  w.isDown = true
+  expect(await refreshed()).toBe('false')
+  w.isDown = false
+  expect(await refreshed()).toBe('true')
+  w.session = 's2'
+  await prompt($, 'two')
+  expect(w.questions[0]).toContain('routine new')
+  expect(w.entered).toEqual(['one'])
+})
+
 test('an act Todoist refuses is said and asked again, unless the task no longer blocks', async ($, on) => {
   const w = world(on, { answers: [DONE, 'whenever', DONE] })
   w.isRefusing = true

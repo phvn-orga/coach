@@ -1,10 +1,15 @@
-// The mod's root: wires the engine's events to the gate (gate.ts), answers
-// `/coach`, and refuses a setting whose rules do not read.
+// The mod's root: wires the engine's events to the gate (gate.ts), adds
+// `$.coach` for whoever changes tasks elsewhere, answers `/coach`, and refuses
+// a setting whose rules do not read.
 
 import type { Register } from 'claude-code'
 
-import { promptSubmit, purgeFree, readOptions, runCommand, sayRulesError } from './gate'
+import type { Coach } from '../types'
+import { promptSubmit, purgeFree, readOptions, refresh, runCommand, sayRulesError } from './gate'
 import { parseLines } from './rules'
+
+/** The noun as `engine.create` adds it: this mod's hook answers its call, so a call gets this only when it fails. */
+const STUB: Coach = { refresh: async () => false }
 
 /** Why a value typed in `/config` is refused; null when it reads. */
 const refusal = (value: unknown) => {
@@ -14,6 +19,9 @@ const refusal = (value: unknown) => {
 
 export const register: Register = (on, options) => {
   readOptions(options)
+
+  on('engine.create', async (_, e, next) => ({ ...(await next(e)), coach: STUB }))
+  on('coach.refresh', async $ => ({ value: await refresh($) }))
 
   on('session.start', async ($, e, next) => {
     await $.command.register({

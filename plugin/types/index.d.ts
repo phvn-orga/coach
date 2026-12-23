@@ -32,7 +32,7 @@ export type BlockingTask = {
   rule: string
 }
 
-/** Where the gate stands, as of the last prompt or `/coach`. */
+/** Where the gate stands, as of the last prompt, `/coach` or `$.coach.refresh()`. */
 export type CoachGate = {
   /** The tasks that block, a pause or a freed conversation left out of account. */
   blocking: BlockingTask[]
@@ -44,7 +44,20 @@ export type CoachGate = {
   isFree: boolean
 }
 
+/** `$.coach`, for whoever changes tasks outside the coach. */
+export type Coach = {
+  /**
+   * Reads the tasks from the source again and counts what blocks, to call after
+   * a task changed elsewhere. The tasks read are shared: one call serves every
+   * session of the machine. False when the source did not answer.
+   */
+  refresh: () => Promise<boolean>
+}
+
 declare module 'claude-code' {
+  interface EngineInterface {
+    coach: Coach
+  }
   interface PluginState {
     coach: {
       gate: Shaped<CoachGate>
