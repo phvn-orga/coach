@@ -1,0 +1,238 @@
+import { expect, test } from 'claude-code/testing'
+
+import { CHOICES, HOUR_MS, durationMs, laterDay, readAnswer } from '../hooks/answers'
+import { FREE_KEEP_MS } from '../hooks/gate'
+
+// A Wednesday, 18:30 local.
+const NOW = new Date(2026, 11, 23, 18, 30).getTime()
+const [DONE, TOMORROW, PAUSE, FREE] = CHOICES
+
+const routine = (id: string, more: object = {}) => ({ id, content: `routine ${id}`, due: { date: '2026-12-23T18:00:00', is_recurring: true }, labels: [], priority: 1, ...more })
+
+/**
+ * Stands for the engine and for Todoist beneath the mod: a store the sessions
+ * share, the tasks `tasks` holds, and the person, who gives each question the
+ * next of `answers` (null dismisses it).
+ */
+const world = (on: any, opts: { tasks?: any[]; answers?: (string | null)[]; store?: Record<string, unknown> } = {}) => {
+  const w = {
+    now: NOW,
+    session: 's1',
+    tasks: opts.tasks ?? [routine('a')],
+    answers: [...(opts.answers ?? [])],
+    store: { ...opts.store } as Record<string, unknown>,
+    questions: [] as string[],
+    entered: [] as string[],
+    filled: [] as string[],
+    requests: [] as string[],
+    toasts: [] as string[],
+    /** Todoist refuses the acts, or does not answer at all. */
+    isRefusing: false,
+    isDown: false,
+    onAsk: () => {},
+  }
+  on('store.get', (_: any, e: any) => ({ value: w.store[e.key] }) as any)
+  on('store.set', (_: any, e: any) => ((w.store[e.key] = e.value), { value: undefined }) as any)
+  on('store.keys', () => ({ value: Object.keys(w.store) }) as any)
+  on('store.delete', (_: any, e: any) => (delete w.store[e.key], { value: undefined }) as any)
+  on('clock.now', () => ({ value: w.now }))
+  on('session.id', () => ({ value: w.session }) as any)
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('command.register', (_: any, e: any) => ({ value: { command: e.name } }) as any)
+  on('env.get', (_: any, e: any) => ({ value: e.name === 'HOME' ? '/h' : undefined }) as any)
+  on('fs.read', () => ({ value: 'token' }) as any)
+  on('ui.toast', (_: any, e: any) => (w.toasts.push(e.text), { value: undefined }) as any)
+  on('prompt.fill', (_: any, e: any) => (w.filled.push(e.text), { isFilled: true }))
+  on('prompt.submit', (_: any, e: any) => (w.entered.push(e.text), { text: e.text }))
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: any, e: any) => {
+    const q = e.questions[0]
+    w.questions.push(q.question)
+    w.onAsk()
+    const answer = w.answers.shift() ?? null
+    return answer === null ? { deny: 'dismissed' } : ({ result: { questions: e.questions, answers: { [q.question]: answer } } } as any)
+  })
+  on('http.fetch', (_: any, e: any) => {
+    const path = String(e.url).replace(/^.*\/api\/v1/, '')
+    const method = e.init?.method ?? 'GET'
+    w.requests.push(`${method} ${path.split('?')[0]}`)
+    const answer = (status: number, body: unknown) => ({ value: { status, ok: status < 300, headers: {}, text: JSON.stringify(body) } }) as any
+    if (w.isDown) return answer(503, {})
+    if (path.startsWith('/tasks/filter')) return answer(200, { results: w.tasks, next_cursor: null })
+    if (path.startsWith('/projects')) return answer(200, { results: [], next_cursor: null })
+    if (w.isRefusing && method === 'POST') return answer(500, {})
+    const closed = /^\/tasks\/(\w+)\/close$/.exec(path)
+    if (closed) {
+      w.tasks = w.tasks.filter(t => t.id !== closed[1])
+      return answer(200, null)
+    }
+    if (path === '/sync') {
+      const c = JSON.parse(e.init.body).commands[0]
+      w.tasks = w.tasks.map(t => (t.id === c.args.id ? { ...t, due: c.args.due } : t))
+      return answer(200, { sync_status: { [c.uuid]: 'ok' } })
+    }
+    return answer(200, w.tasks.find(t => t.id === path.split('/')[2]))
+  })
+  return w
+}
+
+const start = ($: any) => $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true } as any)
+const prompt = ($: any, text: string, origin: object = { kind: 'composer' }) => $.prompt.submit({ text, origin, wait: false } as any)
+const coach = async ($: any, args = '') => String(((await $.command.run({ command: 'coach', args } as any)) as any).text)
+
+test('a typed prompt waits on the blocking task, which Done checks off before the prompt goes', async ($, on) => {
+  const w = world(on, { answers: [DONE] })
+  await start($)
+  await prompt($, 'new topic')
+  expect(w.questions[0]).toContain('"routine a" is due and blocks your prompts since 18:00.')
+  expect(w.requests).toContain('POST /tasks/a/close')
+  expect(w.entered).toEqual(['new topic'])
+  await prompt($, 'and then')
+  expect(w.questions).toHaveLength(1)
+})
+
+test('several tasks are asked about one after the other, and Tomorrow moves one with its hour and recurrence', async ($, on) => {
+  const w = world(on, { tasks: [routine('a', { priority: 4 }), routine('b')], answers: [TOMORROW, DONE] })
+  await start($)
+  await prompt($, 'go')
+  expect(w.questions[0]).toContain('and 1 more after it')
+  expect(w.questions).toHaveLength(2)
+  expect(w.tasks).toMatchObject([{ id: 'a', due: { date: '2026-12-24T18:00:00', is_recurring: true } }])
+  expect(w.entered).toEqual(['go'])
+})
+
+test('a dismissed question sends nothing: the prompt stays in the box, and a phone gets its text back', async ($, on) => {
+  const w = world(on)
+  await start($)
+  const typed: any = await prompt($, 'typed')
+  expect(typed.drop).toContain('"routine a" is due')
+  const phone: any = await prompt($, 'from the phone', { kind: 'bridge' })
+  expect(phone.drop).toContain('Not sent: from the phone')
+  await prompt($, 'a reply', { kind: 'plugin', name: 'topics', asUser: true })
+  expect(w.filled).toEqual(['a reply'])
+  expect(w.entered).toEqual([])
+})
+
+test('only the words of the person are stopped', async ($, on) => {
+  const w = world(on)
+  await start($)
+  for (const origin of [{ kind: 'sdk' }, { kind: 'task-notification' }, { kind: 'scheduled-trigger' }, { kind: 'plugin', name: 'ci-watch' }]) await prompt($, origin.kind, origin)
+  expect(w.questions).toEqual([])
+  expect(w.entered).toHaveLength(4)
+})
+
+test('a pause lets every session through until it ends', async ($, on) => {
+  const w = world(on, { answers: [PAUSE, '30m', null] })
+  await start($)
+  await prompt($, 'one')
+  w.session = 's2'
+  await prompt($, 'two')
+  expect(w.questions).toHaveLength(1)
+  w.now += HOUR_MS
+  await prompt($, 'three')
+  expect(w.questions).toHaveLength(2)
+  expect(w.store.pausedUntil).toBe(w.now + HOUR_MS / 2)
+  expect(w.entered).toEqual(['one', 'two', 'three'])
+})
+
+test('a freed conversation is never stopped, the others are, and /coach resume ends it', async ($, on) => {
+  const w = world(on, { answers: [FREE] })
+  await start($)
+  await prompt($, 'urgent')
+  await prompt($, 'more')
+  expect(w.entered).toEqual(['urgent', 'more'])
+  w.session = 's2'
+  await prompt($, 'other')
+  expect(w.questions).toHaveLength(2)
+  w.session = 's1'
+  await coach($, 'resume')
+  await prompt($, 'again')
+  expect(w.questions).toHaveLength(3)
+  expect(w.entered).toHaveLength(2)
+})
+
+test('a task done elsewhere since the last reading stops nothing', async ($, on) => {
+  const w = world(on, { answers: [null] })
+  await start($)
+  await prompt($, 'stopped')
+  w.tasks = []
+  w.now += 10_000
+  await prompt($, 'goes')
+  expect(w.questions).toHaveLength(1)
+  expect(w.entered).toEqual(['goes'])
+})
+
+test('an act Todoist refuses is said and asked again, unless the task no longer blocks', async ($, on) => {
+  const w = world(on, { answers: [DONE, 'whenever', DONE] })
+  w.isRefusing = true
+  w.onAsk = () => {
+    // The third time, the person had just checked it off in the app.
+    if (w.questions.length === 3) w.tasks = []
+    w.now += 10_000
+  }
+  await start($)
+  await prompt($, 'go')
+  expect(w.questions[1]).toContain('"routine a" could not be checked off.')
+  expect(w.questions[2]).toContain('"whenever" is no later day')
+  expect(w.entered).toEqual(['go'])
+})
+
+test('a source that does not answer lets prompts through and is not asked again at once', async ($, on) => {
+  const w = world(on)
+  w.isDown = true
+  await start($)
+  await prompt($, 'one')
+  const asked = w.requests.length
+  await prompt($, 'two')
+  expect(w.entered).toEqual(['one', 'two'])
+  expect(w.requests).toHaveLength(asked)
+  expect(await coach($)).toContain('could not be read')
+})
+
+test('rules that do not read stop nothing, and say so', { options: { block: 'timed, recuring', except: '' } }, async ($, on) => {
+  const w = world(on)
+  await start($)
+  await prompt($, 'go')
+  expect(w.entered).toEqual(['go'])
+  expect(w.toasts[0]).toContain('"recuring"')
+  expect(await coach($)).toContain('Nothing is stopped until the settings read')
+})
+
+test('/coach says where each task stands and by which line', { options: { block: 'timed, recurring from 08:00', except: '@info' } }, async ($, on) => {
+  world(on, {
+    tasks: [
+      routine('a'),
+      routine('late', { due: { date: '2026-12-23T20:00:00', is_recurring: true } }),
+      routine('seen', { labels: ['info'] }),
+      routine('call', { due: { date: '2026-12-21', is_recurring: false } }),
+    ],
+  })
+  await start($)
+  const text = await coach($)
+  expect(text).toContain('- routine a: since 18:00, by "timed"')
+  expect(text).toContain('- routine late: from 20:00, by "timed"')
+  expect(text).toContain('- routine seen: spared by "@info"')
+  expect(text).toContain('- routine call: no line of `block` matches it')
+  expect(await coach($, 'pause 2h')).toContain('Paused until 20:30')
+  expect(await coach($)).toContain('Paused until 20:30, in every session.')
+  expect(await coach($, 'pause forever')).toContain('is not a pause')
+  expect(await coach($, 'help')).toContain('Usage')
+})
+
+test('conversations freed long ago are forgotten at the start', async ($, on) => {
+  const w = world(on, { store: { 'free:old': NOW - FREE_KEEP_MS - 1, 'free:recent': NOW - 1000 } })
+  await start($)
+  await prompt($, 'go')
+  expect(Object.keys(w.store).filter(k => k.startsWith('free:'))).toEqual(['free:recent'])
+})
+
+test('an answer typed under Other reads as a later day or a pause', () => {
+  expect(laterDay('+3', NOW)).toBe('2026-12-26')
+  expect(laterDay('2026-12-28', NOW)).toBe('2026-12-28')
+  expect(laterDay('28/12', NOW)).toBe('2026-12-28')
+  expect(laterDay('5/1', NOW)).toBe('2027-01-05')
+  for (const no of ['+0', '2026-12-23', '2026-02-30', '31/2', 'soon']) expect(laterDay(no, NOW)).toBeNull()
+  expect(durationMs('30m')).toBe(HOUR_MS / 2)
+  expect(durationMs('1h30')).toBe(1.5 * HOUR_MS)
+  for (const no of ['30', '', '0m', '25h', 'h']) expect(durationMs(no)).toBeNull()
+  expect(readAnswer(' pause 2h ', NOW)).toEqual({ kind: 'pause', ms: 2 * HOUR_MS })
+})
