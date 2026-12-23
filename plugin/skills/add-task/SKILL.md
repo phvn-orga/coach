@@ -1,6 +1,6 @@
 ---
 name: add-task
-description: Adds a task to the person's task list (Todoist) knowing whether coach will block on it. Use when they ask to add, create or note down a task, a reminder or a routine.
+description: Use when the person asks to add, create or note down a task, a reminder or a routine in their task list, or asks whether a new task would block their prompts.
 ---
 
 # Adding a task
