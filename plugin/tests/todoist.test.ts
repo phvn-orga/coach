@@ -81,7 +81,7 @@ test('due tasks are read over every page and mapped: priority, hours, recurrence
     { id: '3', title: 'task 3', due: { day: localDay(fixed), time: localTime(fixed) }, isRecurring: false, labels: [], project: null, priority: 4 },
   ])
   const first = sent.find(s => s.url.includes('/tasks/filter'))!
-  expect(first.url).toBe('https://api.todoist.com/api/v1/tasks/filter?query=today%20%7C%20overdue&limit=200')
+  expect(first.url).toBe('https://api.todoist.com/api/v1/tasks/filter?query=(today%20%7C%20overdue)%20%26%20!assigned%20to%3A%20others&limit=200')
   expect(first.init.headers.Authorization).toBe(`Bearer ${TOKEN}`)
   expect(first.init.timeoutMs).toBe(5000)
 })

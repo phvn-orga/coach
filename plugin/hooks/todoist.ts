@@ -109,8 +109,10 @@ export async function isAvailable($: $): Promise<boolean> {
 export async function dueTasks($: $): Promise<Task[] | null> {
   const key = await token($)
   if (!key) return null
+  // In a shared project, a task given to someone else is theirs to do.
+  const query = '(today | overdue) & !assigned to: others'
   const [tasks, projects] = await Promise.all([
-    list($, key, `/tasks/filter?query=${encodeURIComponent('today | overdue')}&limit=${PAGE}`),
+    list($, key, `/tasks/filter?query=${encodeURIComponent(query)}&limit=${PAGE}`),
     list($, key, `/projects?limit=${PAGE}`),
   ])
   if (!tasks || !projects) return null

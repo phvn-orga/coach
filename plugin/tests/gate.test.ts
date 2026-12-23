@@ -15,7 +15,7 @@ const routine = (id: string, more: object = {}) => ({ id, content: `routine ${id
  * next of `answers` (null dismisses it).
  */
 const world = (on: any, opts: { tasks?: any[]; answers?: (string | null)[]; store?: Record<string, unknown> } = {}) => {
-  const w = {
+  const w: any = {
     now: NOW,
     session: 's1',
     tasks: opts.tasks ?? [routine('a')],
@@ -29,7 +29,12 @@ const world = (on: any, opts: { tasks?: any[]; answers?: (string | null)[]; stor
     /** Todoist refuses the acts, or does not answer at all. */
     isRefusing: false,
     isDown: false,
-    onAsk: () => {},
+    /** It takes an act but lists the task as before. */
+    isLagging: false,
+    box: '',
+    isBoxTaken: false,
+    /** The person takes a second to answer. */
+    onAsk: () => void (w.now += 1000),
   }
   on('store.get', (_: any, e: any) => ({ value: w.store[e.key] }) as any)
   on('store.set', (_: any, e: any) => ((w.store[e.key] = e.value), { value: undefined }) as any)
@@ -42,7 +47,8 @@ const world = (on: any, opts: { tasks?: any[]; answers?: (string | null)[]; stor
   on('env.get', (_: any, e: any) => ({ value: e.name === 'HOME' ? '/h' : undefined }) as any)
   on('fs.read', () => ({ value: 'token' }) as any)
   on('ui.toast', (_: any, e: any) => (w.toasts.push(e.text), { value: undefined }) as any)
-  on('prompt.fill', (_: any, e: any) => (w.filled.push(e.text), { isFilled: true }))
+  on('prompt.fill', (_: any, e: any) => (w.isBoxTaken ? { isFilled: false } : (w.filled.push(`${e.mode}:${e.text}`), { isFilled: true })) as any)
+  on('prompt.read', () => ({ value: { text: w.box, cursor: 0 } }) as any)
   on('prompt.submit', (_: any, e: any) => (w.entered.push(e.text), { text: e.text }))
   on('tool.call', { tool: 'AskUserQuestion' }, (_: any, e: any) => {
     const q = e.questions[0]
@@ -62,15 +68,15 @@ const world = (on: any, opts: { tasks?: any[]; answers?: (string | null)[]; stor
     if (w.isRefusing && method === 'POST') return answer(500, {})
     const closed = /^\/tasks\/(\w+)\/close$/.exec(path)
     if (closed) {
-      w.tasks = w.tasks.filter(t => t.id !== closed[1])
+      if (!w.isLagging) w.tasks = w.tasks.filter((t: any) => t.id !== closed[1])
       return answer(200, null)
     }
     if (path === '/sync') {
       const c = JSON.parse(e.init.body).commands[0]
-      w.tasks = w.tasks.map(t => (t.id === c.args.id ? { ...t, due: c.args.due } : t))
+      w.tasks = w.tasks.map((t: any) => (t.id === c.args.id ? { ...t, due: c.args.due } : t))
       return answer(200, { sync_status: { [c.uuid]: 'ok' } })
     }
-    return answer(200, w.tasks.find(t => t.id === path.split('/')[2]))
+    return answer(200, w.tasks.find((t: any) => t.id === path.split('/')[2]))
   })
   return w
 }
@@ -108,7 +114,13 @@ test('a dismissed question sends nothing: the prompt stays in the box, and a pho
   const phone: any = await prompt($, 'from the phone', { kind: 'bridge' })
   expect(phone.drop).toContain('Not sent: from the phone')
   await prompt($, 'a reply', { kind: 'plugin', name: 'topics', asUser: true })
-  expect(w.filled).toEqual(['a reply'])
+  expect(w.filled).toEqual(['replace:a reply'])
+  w.box = 'a draft'
+  await prompt($, 'a reply', { kind: 'plugin', name: 'topics', asUser: true })
+  expect(w.filled[1]).toBe('append:\na reply')
+  w.isBoxTaken = true
+  const refused: any = await prompt($, 'a reply', { kind: 'plugin', name: 'topics', asUser: true })
+  expect(refused.drop).toContain('Not sent: a reply')
   expect(w.entered).toEqual([])
 })
 
@@ -198,6 +210,46 @@ test('an act Todoist refuses is said and asked again, unless the task no longer 
   expect(w.questions[1]).toContain('"routine a" could not be checked off.')
   expect(w.questions[2]).toContain('"whenever" is no later day')
   expect(w.entered).toEqual(['go'])
+})
+
+test('Done acts on the occurrence asked about, never on the next one', async ($, on) => {
+  const w = world(on, { answers: [DONE] })
+  // Checked off elsewhere while the question was open: Todoist moved it to tomorrow.
+  w.onAsk = () => {
+    w.now += 1000
+    w.tasks = [routine('a', { due: { date: '2026-12-24T18:00:00', is_recurring: true } })]
+  }
+  await start($)
+  await prompt($, 'go')
+  expect(w.requests).not.toContain('POST /tasks/a/close')
+  expect(w.entered).toEqual(['go'])
+})
+
+test('a task just done is not asked about again while Todoist still lists it, and Esc names the one left', async ($, on) => {
+  const w = world(on, { tasks: [routine('a', { priority: 4 }), routine('b')], answers: [DONE, null] })
+  w.isLagging = true
+  w.onAsk = () => void (w.now += 10_000)
+  await start($)
+  const r: any = await prompt($, 'go')
+  expect(w.questions[1]).toContain('"routine b"')
+  expect(r.drop).toContain('"routine b" is due')
+})
+
+test('an act that fails with the source gone is said, and a question never shown lets the prompt through', async ($, on) => {
+  const w = world(on, { answers: [DONE, null] })
+  w.onAsk = () => {
+    w.now += 10_000
+    w.isDown = true
+  }
+  await start($)
+  await prompt($, 'one')
+  expect(w.toasts[0]).toContain('"routine a" could not be checked off.')
+  w.isDown = false
+  w.now += 10 * 60_000
+  w.onAsk = () => {}
+  await prompt($, 'two')
+  expect(w.questions).toHaveLength(2)
+  expect(w.entered).toEqual(['one', 'two'])
 })
 
 test('a source that does not answer lets prompts through and is not asked again at once', async ($, on) => {

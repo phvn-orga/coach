@@ -30,6 +30,10 @@ export const TASKS_TTL_MS = 5 * 60_000
 export const STOP_TTL_MS = 5_000
 /** How long a source that did not answer is left alone, so that no prompt waits on it again. */
 export const RETRY_MS = 60_000
+/** How long an occurrence done or moved is left out of what is read: the source may take a moment to say so. */
+export const ACTED_KEEP_MS = 2 * 60_000
+/** A question refused sooner than this was never shown: no person is that quick (ms). */
+export const UNSHOWN_MS = 150
 /** Freed conversations untouched this long are forgotten. */
 export const FREE_KEEP_MS = 30 * 24 * HOUR_MS
 
@@ -59,7 +63,7 @@ async function storedTasks($: $): Promise<Stored | null> {
 async function tasksDue($: $, maxAge: number): Promise<Stored | null> {
   const now = await $.clock.now()
   const held = await storedTasks($)
-  if (held !== null && now - held.at <= maxAge && held.at <= now) return held
+  if (held !== null && now - held.at <= maxAge && held.at <= now) return { ...held, tasks: await withoutActed($, held.tasks) }
   if (failedAt !== null && now - failedAt < RETRY_MS) return null
   const tasks = await dueTasks($)
   if (tasks === null) {
@@ -69,13 +73,37 @@ async function tasksDue($: $, maxAge: number): Promise<Stored | null> {
   failedAt = null
   const stored = { at: now, tasks }
   await $.store.set('tasks', stored)
-  return stored
+  return { ...stored, tasks: await withoutActed($, tasks) }
 }
 
-/** Takes a task done or moved out of the tasks held, for every session: the source may take a moment to say so. */
-async function forgetTask($: $, id: string) {
-  const held = await storedTasks($)
-  if (held !== null) await $.store.set('tasks', { ...held, tasks: held.tasks.filter(t => t.id !== id) })
+type Acted = { key: string; at: number }
+
+// One occurrence of a task: a recurring one keeps its id from one date to the next.
+const occurrence = (t: Task) => `${t.id} ${t.due.day} ${t.due.time ?? ''}`
+
+async function actedLately($: $): Promise<Acted[]> {
+  const list = await $.store.get('acted')
+  const now = await $.clock.now()
+  return Array.isArray(list) ? (list as Acted[]).filter(a => now - a.at < ACTED_KEEP_MS) : []
+}
+
+async function withoutActed($: $, tasks: Task[]): Promise<Task[]> {
+  const acted = await actedLately($)
+  return tasks.filter(t => !acted.some(a => a.key === occurrence(t)))
+}
+
+/**
+ * Completes the task, or moves it to `day`, if this occurrence is still due:
+ * done elsewhere while the question was open, the act would hit the next one.
+ * Whether nothing is left to do about it.
+ */
+async function act($: $, task: Task, day: string | null): Promise<boolean> {
+  const due = await tasksDue($, -1)
+  if (due === null) return false
+  if (!due.tasks.some(t => occurrence(t) === occurrence(task))) return true
+  if (!(day === null ? await complete($, task.id) : await postpone($, task.id, day))) return false
+  await $.store.set('acted', [...(await actedLately($)), { key: occurrence(task), at: await $.clock.now() }])
+  return true
 }
 
 async function pausedUntil($: $): Promise<number | null> {
@@ -149,19 +177,21 @@ export function isTyped(origin: { kind: string; asUser?: boolean } | undefined) 
 }
 
 /**
- * Asks about each blocking task until none is left. Whether the prompt goes:
- * not when the person dismisses the question.
+ * Asks about each blocking task until none is left, and the prompt goes: null.
+ * Dismissed, the question's task is given back, and the prompt does not go.
  */
-async function settle($: $, first: BlockingTask[]): Promise<boolean> {
+async function settle($: $, first: BlockingTask[]): Promise<Task | null> {
   let blocking = first
   let note: string | null = null
   while (blocking[0] !== undefined) {
     const { task } = blocking[0]
     let text: string
+    const askedAt = await $.clock.now()
     try {
       text = await $.ui.ask(questionText(blocking, note), { header: 'Coach', options: CHOICES })
     } catch {
-      return false
+      // Refused without being shown (a permission rule, another mod): the person had no say, so the prompt goes.
+      return (await $.clock.now()) - askedAt < UNSHOWN_MS ? null : task
     }
     note = null
     const answer = readAnswer(text, await $.clock.now())
@@ -171,28 +201,35 @@ async function settle($: $, first: BlockingTask[]): Promise<boolean> {
     }
     if (answer.kind === 'pause') {
       await publish($, { pausedUntil: await pause($, answer.ms) })
-      return true
+      return null
     }
     if (answer.kind === 'free') {
       await free($)
       await publish($, { isFree: true })
-      return true
+      return null
     }
-    const isTaken = answer.kind === 'done' ? await complete($, task.id) : await postpone($, task.id, answer.day)
-    if (isTaken) await forgetTask($, task.id)
-    // Refused: perhaps done elsewhere while the question was open. Read again, it is asked about only if it still blocks.
-    else note = `"${task.title}" could not be ${answer.kind === 'done' ? 'checked off' : 'moved'}.`
+    if (!(await act($, task, answer.kind === 'done' ? null : answer.day))) {
+      note = `"${task.title}" could not be ${answer.kind === 'done' ? 'checked off' : 'moved'}.`
+    }
     blocking = await blockingNow($)
   }
-  return true
+  // The act failed and the source no longer answers: no question is left to say it.
+  if (note !== null) $.ui.toast(`coach: ${note}`, { timeoutMs: 10_000 })
+  return null
 }
 
 // A prompt that does not go. The engine leaves a typed one in the box; one a
-// mod sent is put there; a phone's box is out of reach, so the reason gives its text back.
+// mod sent goes after the draft there. Where no box takes it (a phone, a
+// dialog open), the reason gives its text back.
 async function sendBack($: $, e: { text: string; origin?: { kind: string } }, why: string) {
-  if (e.origin?.kind === 'bridge') return { drop: `coach: ${why} Not sent: ${e.text}` }
-  if (e.origin?.kind === 'plugin') await $.prompt.fill({ text: e.text }).catch(() => undefined)
-  return { drop: `coach: ${why}` }
+  let isKept = e.origin?.kind === 'composer'
+  if (e.origin?.kind === 'plugin') {
+    try {
+      const { text } = await $.prompt.read()
+      isKept = (await $.prompt.fill(text === '' ? { text: e.text } : { text: `\n${e.text}`, mode: 'append' })).isFilled
+    } catch {}
+  }
+  return { drop: `coach: ${why}${isKept ? '' : ` Not sent: ${e.text}`}` }
 }
 
 /** `prompt.submit`. */
@@ -205,13 +242,13 @@ export async function promptSubmit($: $, e: any, next: any) {
   if (blocking[0] === undefined) return next(e)
   if (isAsking) return sendBack($, e, 'answer the open question first.')
   isAsking = true
-  let isGoing: boolean
+  let dismissed: Task | null
   try {
-    isGoing = await settle($, blocking)
+    dismissed = await settle($, blocking)
   } finally {
     isAsking = false
   }
-  return isGoing ? next(e) : sendBack($, e, `"${blocking[0].task.title}" is due. /coach pause lets prompts through for an hour.`)
+  return dismissed === null ? next(e) : sendBack($, e, `"${dismissed.title}" is due. /coach pause lets prompts through for an hour.`)
 }
 
 // ---- The session's start and `/coach` ----
