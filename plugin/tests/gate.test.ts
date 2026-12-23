@@ -167,7 +167,7 @@ test('a task done elsewhere since the last reading stops nothing', async ($, on)
   await start($)
   await prompt($, 'stopped')
   w.tasks = []
-  w.now += 10_000
+  w.now += 1
   await prompt($, 'goes')
   expect(w.questions).toHaveLength(1)
   expect(w.entered).toEqual(['goes'])

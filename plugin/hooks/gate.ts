@@ -26,8 +26,6 @@ const gate = atom({ plugin: 'coach', key: 'gate' } as const, NONE, { shape: 'gat
 
 /** How old the tasks read may be when they stop nothing (ms). */
 export const TASKS_TTL_MS = 5 * 60_000
-/** How old they may be when they would stop a prompt: a task just done elsewhere must not. */
-export const STOP_TTL_MS = 5_000
 /** How long a source that did not answer is left alone, so that no prompt waits on it again. */
 export const RETRY_MS = 60_000
 /** How long an occurrence done or moved is left out of what is read: the source may take a moment to say so. */
@@ -145,12 +143,14 @@ async function publish($: $, change: Partial<CoachGate>) {
   await update($, gate, g => ({ ...g, ...change }))
 }
 
-/** The tasks that block now, from tasks read just now when there are some; none when the source does not answer. */
+/** The tasks that block now, always from a reading of their own when there are some; none when the source does not answer. */
 async function blockingNow($: $): Promise<BlockingTask[]> {
+  const from = await $.clock.now()
   let due = await tasksDue($, TASKS_TTL_MS)
   let blocking = due === null ? [] : blockingTasks(due.tasks, rules, await $.clock.now())
-  if (blocking.length > 0) {
-    due = await tasksDue($, STOP_TTL_MS)
+  // Held from an earlier reading, a task may be done since: nothing stops a prompt on that.
+  if (blocking.length > 0 && due !== null && due.at < from) {
+    due = await tasksDue($, -1)
     blocking = due === null ? [] : blockingTasks(due.tasks, rules, await $.clock.now())
   }
   await publish($, { blocking, readAt: due?.at ?? null })
