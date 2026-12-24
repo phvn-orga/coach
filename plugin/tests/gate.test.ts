@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { CHOICES, HOUR_MS, durationMs, laterDay, readAnswer } from '../hooks/answers'
 import type { CoachGate } from '../types'
-import { FREE_KEEP_MS, SYNC_MS } from '../hooks/gate'
+import { ACTED_KEEP_MS, FREE_KEEP_MS, SYNC_MS } from '../hooks/gate'
 
 // A Wednesday, 18:30 local.
 const NOW = new Date(2026, 11, 23, 18, 30).getTime()
@@ -36,6 +36,8 @@ const world = (on: any, opts: { tasks?: any[]; answers?: (string | null)[]; stor
     isBoxTaken: false,
     /** The person takes a second to answer. */
     onAsk: () => void (w.now += 1000),
+    /** What happens while Todoist checks a task off. */
+    onClose: () => {},
     /** Every state the mod wrote. */
     written: [] as CoachGate[],
     /** Another session wrote in the store: this one gets its next look at it. */
@@ -76,6 +78,7 @@ const world = (on: any, opts: { tasks?: any[]; answers?: (string | null)[]; stor
     if (w.isRefusing && method === 'POST') return answer(500, {})
     const closed = /^\/tasks\/(\w+)\/close$/.exec(path)
     if (closed) {
+      w.onClose()
       if (!w.isLagging) w.tasks = w.tasks.filter((t: any) => t.id !== closed[1])
       return answer(200, null)
     }
@@ -239,16 +242,60 @@ test('the published pause ends and a task starts to block at their hour, with no
   expect(w.written.at(-1)).toMatchObject({ blocking: [{ task: { id: 'late' }, since: '19:00' }], pausedUntil: null })
 })
 
-test('a task just done leaves the shared reading at once and for good, even while Todoist still lists it', async ($, on) => {
+test('a task just done leaves every gate at once and for good, even when Todoist still listed it at the next reading', async ($, on) => {
   const w = world(on, { answers: [DONE] })
   w.isLagging = true
   await start($)
   await prompt($, 'go')
-  expect(w.store.tasks).toMatchObject({ tasks: [] })
+  for (const wait of [0, 10 * 60_000]) {
+    w.now += wait
+    await w.look()
+    expect(w.written.at(-1)).toMatchObject({ blocking: [], readAt: NOW + 1000 })
+  }
+  w.now = NOW + 2000
   await coach($)
   w.now += 10 * 60_000
   await w.look()
-  expect(w.written.at(-1)).toMatchObject({ blocking: [] })
+  expect(w.written.at(-1)).toMatchObject({ blocking: [], readAt: NOW + 2000 })
+})
+
+test('a task done leaves alone what another session read meanwhile', async ($, on) => {
+  const w = world(on, { answers: [DONE] })
+  await start($)
+  w.onClose = () => {
+    const [a] = (w.store.tasks as { tasks: any[] }).tasks
+    w.now += 500
+    w.store.tasks = { at: w.now, tasks: [a, { ...a, id: 'new', title: 'routine new' }] }
+    w.tasks.push(routine('new'))
+  }
+  await prompt($, 'go')
+  expect(w.questions[1]).toContain('"routine new"')
+  expect(w.entered).toEqual([])
+  await w.look()
+  expect(w.written.at(-1)).toMatchObject({ blocking: [{ task: { id: 'new' } }] })
+})
+
+test('a task done by mistake and reopened stops prompts again once Todoist has had time to catch up', async ($, on) => {
+  const w = world(on, { answers: [DONE] })
+  await start($)
+  await prompt($, 'go')
+  w.now += 30_000
+  w.tasks = [routine('a')]
+  await coach($)
+  await prompt($, 'too soon to tell')
+  w.now += ACTED_KEEP_MS
+  await prompt($, 'stopped')
+  expect(w.questions).toHaveLength(2)
+  expect(w.entered).toEqual(['go', 'too soon to tell'])
+})
+
+test('a freed conversation resumed in the middle of a session says so with no prompt', async ($, on) => {
+  const w = world(on, { store: { 'free:s2': NOW - 1000 } })
+  await start($)
+  // A /resume: another conversation, and no session.start.
+  w.session = 's2'
+  await w.look()
+  expect(w.written.at(-1)).toMatchObject({ isFree: true })
 })
 
 test('a session whose own reading failed goes by no older one', async ($, on) => {

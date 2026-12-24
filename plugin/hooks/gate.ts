@@ -30,7 +30,7 @@ const gate = atom({ plugin: 'coach', key: 'gate' } as const, NONE, { shape: 'gat
 export const TASKS_TTL_MS = 5 * 60_000
 /** How long a source that did not answer is left alone, so that no prompt waits on it again. */
 export const RETRY_MS = 60_000
-/** How long an occurrence done or moved is left out of what is read: the source may take a moment to say so. */
+/** How long after an occurrence is done or moved a reading that still lists it is not believed: the source may take a moment to say so. */
 export const ACTED_KEEP_MS = 2 * 60_000
 /** How often a session looks at what the others left in the store (ms). */
 export const SYNC_MS = 3000
@@ -54,18 +54,22 @@ export function readOptions(options: Readonly<Record<string, unknown>>) {
 
 // ---- The store ----
 
+/** What the source listed at `at`, kept as it said it. */
 type Stored = { at: number; tasks: Task[] }
 
-async function storedTasks($: $): Promise<Stored | null> {
+/** A reading without what was done or moved since, or just before. From `until` on, a prompt has the source read again. */
+type Reading = Stored & { until: number }
+
+async function storedTasks($: $): Promise<Reading | null> {
   const s = (await $.store.get('tasks')) as Partial<Stored> | undefined
-  return s && typeof s.at === 'number' && Array.isArray(s.tasks) ? (s as Stored) : null
+  return s && typeof s.at === 'number' && Array.isArray(s.tasks) ? withoutActed($, s as Stored) : null
 }
 
 /** The tasks due, at most `maxAge` old; null when the source does not answer. */
-async function tasksDue($: $, maxAge: number): Promise<Stored | null> {
+async function tasksDue($: $, maxAge: number): Promise<Reading | null> {
   const now = await $.clock.now()
   const held = await storedTasks($)
-  if (held !== null && now - held.at <= maxAge && held.at <= now) return held
+  if (held !== null && now - held.at <= maxAge && held.at <= now && now < held.until) return held
   if (failedAt !== null && now - failedAt < RETRY_MS) return null
   const tasks = await dueTasks($)
   if (tasks === null) {
@@ -73,9 +77,9 @@ async function tasksDue($: $, maxAge: number): Promise<Stored | null> {
     return null
   }
   failedAt = null
-  const stored = { at: now, tasks: await withoutActed($, tasks) }
+  const stored = { at: now, tasks }
   await $.store.set('tasks', stored)
-  return stored
+  return withoutActed($, stored)
 }
 
 type Acted = { key: string; at: number }
@@ -83,15 +87,18 @@ type Acted = { key: string; at: number }
 // One occurrence of a task: a recurring one keeps its id from one date to the next.
 const occurrence = (t: Task) => `${t.id} ${t.due.day} ${t.due.time ?? ''}`
 
-async function actedLately($: $): Promise<Acted[]> {
+/** What was done or moved after a reading at `at`, or too shortly before it for the source to be believed. */
+async function actedFor($: $, at: number): Promise<Acted[]> {
   const list = await $.store.get('acted')
-  const now = await $.clock.now()
-  return Array.isArray(list) ? (list as Acted[]).filter(a => now - a.at < ACTED_KEEP_MS) : []
+  return Array.isArray(list) ? (list as Acted[]).filter(a => at - a.at < ACTED_KEEP_MS) : []
 }
 
-async function withoutActed($: $, tasks: Task[]): Promise<Task[]> {
-  const acted = await actedLately($)
-  return tasks.filter(t => !acted.some(a => a.key === occurrence(t)))
+async function withoutActed($: $, { at, tasks }: Stored): Promise<Reading> {
+  const listed = new Set(tasks.map(occurrence))
+  const acted = (await actedFor($, at)).filter(a => listed.has(a.key))
+  // The person may have opened one again: once the source has had time to catch up, a new reading tells.
+  const until = Math.min(...acted.map(a => a.at + ACTED_KEEP_MS))
+  return { at, tasks: tasks.filter(t => !acted.some(a => a.key === occurrence(t))), until }
 }
 
 /**
@@ -104,8 +111,8 @@ async function act($: $, task: Task, day: string | null): Promise<boolean> {
   if (due === null) return false
   if (!due.tasks.some(t => occurrence(t) === occurrence(task))) return true
   if (!(day === null ? await complete($, task.id) : await postpone($, task.id, day))) return false
-  await $.store.set('acted', [...(await actedLately($)), { key: occurrence(task), at: await $.clock.now() }])
-  await $.store.set('tasks', { ...due, tasks: due.tasks.filter(t => occurrence(t) !== occurrence(task)) })
+  // The tasks stored are left alone: another session may have read them again meanwhile.
+  await $.store.set('acted', [...(await actedFor($, due.at)), { key: occurrence(task), at: await $.clock.now() }])
   return true
 }
 
@@ -159,6 +166,8 @@ async function syncGate($: $) {
     blocking: due === null ? [] : blockingTasks(due.tasks, rules, await $.clock.now()),
     readAt: due?.at ?? null,
     pausedUntil: await pausedUntil($),
+    // A /resume may have brought back a freed conversation, and clears the state.
+    isFree: await isFree($),
   })
 }
 
