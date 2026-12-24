@@ -32,11 +32,11 @@ export type BlockingTask = {
   rule: string
 }
 
-/** Where the gate stands, as of the last prompt, `/coach` or `$.coach.refresh()`. */
+/** Where the gate stands. Every session follows what the others change (the tasks read, a pause) within seconds. */
 export type CoachGate = {
   /** The tasks that block, a pause or a freed conversation left out of account. */
   blocking: BlockingTask[]
-  /** When the tasks were last read from the source (ms); null before the first reading. */
+  /** When the tasks were last read from the source, by any session (ms); null before the first reading, or when this session's last one failed. */
   readAt: number | null
   /** No session is stopped before then (ms); null when not paused. */
   pausedUntil: number | null

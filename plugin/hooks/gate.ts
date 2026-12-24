@@ -8,6 +8,8 @@
 //
 // The tasks, the pause and the freed conversations are in $.store, which the
 // sessions of this machine share: a task done in one no longer blocks the others.
+// No event tells a session that another one wrote there, so each looks again
+// every few seconds and its published gate follows, whether or not it is used.
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
@@ -30,6 +32,8 @@ export const TASKS_TTL_MS = 5 * 60_000
 export const RETRY_MS = 60_000
 /** How long an occurrence done or moved is left out of what is read: the source may take a moment to say so. */
 export const ACTED_KEEP_MS = 2 * 60_000
+/** How often a session looks at what the others left in the store (ms). */
+export const SYNC_MS = 3000
 /** A question refused sooner than this was never shown: no person is that quick (ms). */
 export const UNSHOWN_MS = 150
 /** Freed conversations untouched this long are forgotten. */
@@ -61,7 +65,7 @@ async function storedTasks($: $): Promise<Stored | null> {
 async function tasksDue($: $, maxAge: number): Promise<Stored | null> {
   const now = await $.clock.now()
   const held = await storedTasks($)
-  if (held !== null && now - held.at <= maxAge && held.at <= now) return { ...held, tasks: await withoutActed($, held.tasks) }
+  if (held !== null && now - held.at <= maxAge && held.at <= now) return held
   if (failedAt !== null && now - failedAt < RETRY_MS) return null
   const tasks = await dueTasks($)
   if (tasks === null) {
@@ -69,9 +73,9 @@ async function tasksDue($: $, maxAge: number): Promise<Stored | null> {
     return null
   }
   failedAt = null
-  const stored = { at: now, tasks }
+  const stored = { at: now, tasks: await withoutActed($, tasks) }
   await $.store.set('tasks', stored)
-  return { ...stored, tasks: await withoutActed($, tasks) }
+  return stored
 }
 
 type Acted = { key: string; at: number }
@@ -101,6 +105,7 @@ async function act($: $, task: Task, day: string | null): Promise<boolean> {
   if (!due.tasks.some(t => occurrence(t) === occurrence(task))) return true
   if (!(day === null ? await complete($, task.id) : await postpone($, task.id, day))) return false
   await $.store.set('acted', [...(await actedLately($)), { key: occurrence(task), at: await $.clock.now() }])
+  await $.store.set('tasks', { ...due, tasks: due.tasks.filter(t => occurrence(t) !== occurrence(task)) })
   return true
 }
 
@@ -140,7 +145,26 @@ export async function purgeFree($: $) {
 // ---- What blocks ----
 
 async function publish($: $, change: Partial<CoachGate>) {
-  await update($, gate, g => ({ ...g, ...change }))
+  const held = await read($, gate)
+  // Whoever follows the state hears every write: one that changes nothing is spared.
+  if (JSON.stringify({ ...held, ...change }) !== JSON.stringify(held)) await update($, gate, g => ({ ...g, ...change }))
+}
+
+/** Publishes what the store holds now, whichever session wrote it. The source is not read. */
+async function syncGate($: $) {
+  const held = await storedTasks($)
+  // This session's own reading failed since: it goes by no task until a newer one.
+  const due = held !== null && (failedAt === null || held.at > failedAt) ? held : null
+  await publish($, {
+    blocking: due === null ? [] : blockingTasks(due.tasks, rules, await $.clock.now()),
+    readAt: due?.at ?? null,
+    pausedUntil: await pausedUntil($),
+  })
+}
+
+/** Keeps the published gate in step with the other sessions, from the session's start. */
+export function followStore($: $) {
+  $.clock.every(SYNC_MS, () => void syncGate($).catch(() => undefined))
 }
 
 /** The tasks that block now, always from a reading of their own when there are some; none when the source does not answer. */
