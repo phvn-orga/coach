@@ -5,7 +5,7 @@
 import type { Register } from 'claude-code'
 
 import type { Coach } from '../types'
-import { promptSubmit, purgeFree, readOptions, refresh, runCommand, sayRulesError } from './gate'
+import { followStore, promptSubmit, purgeFree, readOptions, refresh, runCommand, sayRulesError } from './gate'
 import { parseLines } from './rules'
 
 /** The noun as `engine.create` adds it: this mod's hook answers its call, so a call gets this only when it fails. */
@@ -31,6 +31,7 @@ export const register: Register = (on, options) => {
     }).catch(() => undefined)
     sayRulesError($)
     void purgeFree($).catch(() => undefined)
+    followStore($)
     return next(e)
   })
 

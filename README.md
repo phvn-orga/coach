@@ -100,7 +100,9 @@ In `$.state`, under the `coach` plugin. Types are in [`plugin/types/index.d.ts`]
 
 | Key | Content |
 | --- | --- |
-| `gate` | As of the last prompt, `/coach` or refresh: `blocking` (each task, since when, by which line), `readAt`, `pausedUntil`, `isFree` |
+| `gate` | `blocking` (each task, since when, by which line), `readAt`, `pausedUntil`, `isFree` |
+
+Every open session keeps it up to date, idle ones included: a pause, a task done or a new reading in one session shows in the others within 3 seconds. `isFree` is about the session's own conversation. `blocking` is as of `readAt`, since following the other sessions never reads the task source.
 
 ## Known limits
 

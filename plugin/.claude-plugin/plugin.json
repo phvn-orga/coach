@@ -1,6 +1,6 @@
 {
   "name": "coach",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Stops a prompt while a blocking task is due, by rules the person writes, from any task source. Todoist is the first.",
   "license": "MIT",
   "types": "./types/index.d.ts",
